@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include "StellaDS.h"
+#include "MacroFrontend.h"
 
 #include "printf.h"
 #include "bgBottom.h"
@@ -1358,6 +1359,7 @@ ITCM_CODE void dsMainLoop(void)
 
         case STELLADS_PLAYINIT:
             dsShowScreenEmu();
+            macro_frontend::ShowGame();
             emuState = STELLADS_PLAYGAME;
             dampen=0; // Process things like holding RESET at power-up immediately
             ds_vblank_count = 0;
@@ -1407,6 +1409,15 @@ ITCM_CODE void dsMainLoop(void)
             // Wait for keys
             scanKeys();
             keys_pressed = keysCurrent();
+            if (macro_frontend::HandleGameplayInput(keys_pressed))
+            {
+                // Exclude the modal wait from both PAL and NTSC guest pacing.
+                TIMER0_DATA = 0;
+                ds_vblank_count = 0;
+                atari_frames = 0;
+                temp_full_speed = 0;
+                break;
+            }
 
             switch (myCartInfo.controllerType)
             {
@@ -1838,7 +1849,7 @@ ITCM_CODE void dsMainLoop(void)
                 {
                     if ((keys_pressed & KEY_R) && (keys_pressed & KEY_L))
                     {
-                        if (keys_pressed & KEY_A)   {lcdSwap();}
+                        if (keys_pressed & KEY_A)   {macro_frontend::NativeSwapScreens();}
                     }
                     last_keys_pressed = keys_pressed;
                 }

@@ -16,6 +16,7 @@
 
 #include "intro.h"
 #include "StellaDS.h"
+#include "MacroFrontend.h"
 #include "highscore.h"
 #include "config.h"
 
@@ -35,6 +36,8 @@ int main(int argc, char **argv)
 		return -1;
 	}
 
+  macro_frontend::LoadPreferences();
+
   // Load the configuration database (or create it)
   LoadConfig();    
   
@@ -48,7 +51,9 @@ int main(int argc, char **argv)
   dsInstallSoundEmuFIFO();
     
   // Intro and main screen
+  macro_frontend::ShowGame();
   intro_logo();
+  macro_frontend::ShowControls();
     
 // Init high score (must be done after FAT init)
   highscore_init();

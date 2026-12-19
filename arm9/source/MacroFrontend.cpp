@@ -1,0 +1,229 @@
+#include "MacroFrontend.h"
+
+#include <nds.h>
+#include <nds/fifomessages.h>
+#include <libmacro/hotkeys.h>
+#include <libmacro/menu.h>
+#include <libmacro/settings.h>
+
+namespace macro_frontend {
+namespace {
+
+namespace key = libmacro::key;
+static_assert(KEY_A == key::A && KEY_B == key::B && KEY_SELECT == key::Select &&
+              KEY_UP == key::Up && KEY_DOWN == key::Down && KEY_L == key::L &&
+              KEY_R == key::R && KEY_TOUCH == key::Touch && KEY_LID == key::Lid);
+
+constexpr int SpriteSide = 64;
+constexpr int TileSide = 8;
+constexpr int TilesPerSprite = (SpriteSide / TileSide) * (SpriteSide / TileSide);
+constexpr int Columns = libmacro::PanelWidth / SpriteSide;
+constexpr int Rows = libmacro::PanelHeight / SpriteSide;
+constexpr int PanelWords = libmacro::PanelWidth * libmacro::PanelHeight / 4;
+constexpr int OamWords = 128 * 4;
+constexpr int ScanlineDma = 3;
+constexpr std::uint16_t SwapChord = KEY_L | KEY_R | KEY_A;
+constexpr u8 LcdcBankE = VRAM_ENABLE | VRAM_E_LCD;
+constexpr u16 PanelColors[] = {0, RGB15(3, 5, 9), RGB15(31, 31, 31),
+                              RGB15(5, 12, 21), RGB15(17, 18, 19), RGB15(9, 18, 24)};
+constexpr unsigned PaletteEntries = sizeof(PanelColors) / sizeof(*PanelColors);
+static_assert(libmacro::PanelWidth % SpriteSide == 0 && libmacro::PanelHeight % SpriteSide == 0);
+
+// The menu is synchronous and nonrecursive. Keep the lease backup in main RAM.
+u16 savedTiles[PanelWords];
+bool macroMode = false;
+std::uint16_t previousKeys = 0;
+std::uint16_t blockedKeys = 0;
+
+bool MainOnTop()
+{
+    return REG_POWERCNT & static_cast<u16>(POWER_SWAP_LCDS);
+}
+
+void SetTiaVolume(unsigned volume)
+{
+    fifoSendValue32(FIFO_USER_01, SOUND_SET_VOLUME | (1 << 16) | volume);
+}
+
+class AudioPause {
+public:
+    AudioPause() : running(REG_IE & IRQ_TIMER2)
+    {
+        if (running) {
+            irqDisable(IRQ_TIMER2);
+            SetTiaVolume(0);
+        }
+    }
+
+    ~AudioPause()
+    {
+        if (running) {
+            SetTiaVolume(127);
+            irqEnable(IRQ_TIMER2);
+        }
+    }
+
+private:
+    const bool running;
+};
+
+std::uint32_t Held()
+{
+    return keysCurrent();
+}
+
+void Present(const std::uint8_t *pixels)
+{
+    swiWaitForVBlank();
+    REG_DISPCNT &= ~DISPLAY_SPR_ACTIVE;
+    auto *dest = static_cast<volatile u16 *>(SPRITE_GFX);
+    // Pack the row-major panel into 4bpp sprite tiles, in 1D tile order.
+    for (int sprite = 0; sprite < Columns * Rows; ++sprite) {
+        const int spriteX = (sprite % Columns) * SpriteSide;
+        const int spriteY = (sprite / Columns) * SpriteSide;
+        for (int tile = 0; tile < TilesPerSprite; ++tile) {
+            const int x = spriteX + (tile % (SpriteSide / TileSide)) * TileSide;
+            const int y = spriteY + (tile / (SpriteSide / TileSide)) * TileSide;
+            for (int row = 0; row < TileSide; ++row) {
+                const auto *src = pixels + (y + row) * libmacro::PanelWidth + x;
+                *dest++ = src[0] | (src[1] << 4) | (src[2] << 8) | (src[3] << 12);
+                *dest++ = src[4] | (src[5] << 4) | (src[6] << 8) | (src[7] << 12);
+            }
+        }
+    }
+    swiWaitForVBlank();
+    if (macroMode && MainOnTop()) lcdMainOnBottom();
+    REG_DISPCNT |= DISPLAY_SPR_ACTIVE;
+}
+
+class MainOverlay {
+public:
+    MainOverlay() : control(REG_DISPCNT), brightness(REG_MASTER_BRIGHT),
+                    mainWasOnTop(MainOnTop())
+    {
+        // Bank E is LCDC at this boundary. Only the screenshot path borrows
+        // it, synchronously from the same foreground loop as this menu.
+        auto *tiles = static_cast<volatile u16 *>(VRAM_E);
+        for (int i = 0; i < PanelWords; ++i) savedTiles[i] = tiles[i];
+
+        swiWaitForVBlank();
+        REG_DISPCNT = (control & ~(DISPLAY_SPR_ATTR_MASK | DISPLAY_SPR_ACTIVE)) |
+                      DISPLAY_SPR_1D_LAYOUT;
+        REG_MASTER_BRIGHT = 0;
+        auto *oam = reinterpret_cast<volatile u16 *>(OAM);
+        for (int i = 0; i < OamWords; ++i) savedOam[i] = oam[i];
+        for (int i = 0; i < OamWords; i += 4) oam[i] = ATTR0_DISABLED;
+        for (unsigned i = 0; i < PaletteEntries; ++i) {
+            savedPalette[i] = SPRITE_PALETTE[i];
+            SPRITE_PALETTE[i] = PanelColors[i];
+        }
+        for (int sprite = 0; sprite < Columns * Rows; ++sprite) {
+            const int x = (256 - libmacro::PanelWidth) / 2 + (sprite % Columns) * SpriteSide;
+            const int y = (192 - libmacro::PanelHeight) / 2 + (sprite / Columns) * SpriteSide;
+            oam[sprite * 4] = ATTR0_SQUARE | ATTR0_COLOR_16 | y;
+            oam[sprite * 4 + 1] = ATTR1_SIZE_64 | x;
+            oam[sprite * 4 + 2] = ATTR2_PRIORITY(0) | (sprite * TilesPerSprite);
+        }
+        vramSetBankE(VRAM_E_MAIN_SPRITE);
+    }
+
+    ~MainOverlay()
+    {
+        swiWaitForVBlank();
+        REG_DISPCNT &= ~DISPLAY_SPR_ACTIVE;
+        if (macroMode && mainWasOnTop) lcdMainOnTop();
+        vramSetBankE(VRAM_E_LCD);
+        auto *tiles = static_cast<volatile u16 *>(VRAM_E);
+        for (int i = 0; i < PanelWords; ++i) tiles[i] = savedTiles[i];
+
+        swiWaitForVBlank();
+        auto *oam = reinterpret_cast<volatile u16 *>(OAM);
+        for (int i = 0; i < OamWords; ++i) oam[i] = savedOam[i];
+        for (unsigned i = 0; i < PaletteEntries; ++i) SPRITE_PALETTE[i] = savedPalette[i];
+        REG_MASTER_BRIGHT = brightness;
+        REG_DISPCNT = control;
+    }
+
+private:
+    const u32 control;
+    const u16 brightness;
+    const bool mainWasOnTop;
+    u16 savedOam[OamWords];
+    u16 savedPalette[PaletteEntries];
+};
+
+bool RunResumeMenu()
+{
+    // TIA can leave an asynchronous scanline copy in flight after update().
+    while (dmaBusy(ScanlineDma) || (REG_DISPCAPCNT & DCAP_ENABLE)) swiWaitForVBlank();
+    if (VRAM_E_CR != LcdcBankE) return false;
+
+    const AudioPause pause;
+    const MainOverlay overlay;
+    const libmacro::MenuUi ui{Held, swiWaitForVBlank, Present};
+    constexpr unsigned resume = libmacro::ActionBit(libmacro::Action::Resume);
+    libmacro::RunQuickMenu(ui, {resume, resume}, libmacro::Action::Resume);
+    return true;
+}
+
+}
+
+void LoadPreferences()
+{
+    macroMode = libmacro::LoadPreferences().macroMode;
+    if (macroMode) powerOff(PM_BACKLIGHT_TOP);
+}
+
+void ShowGame()
+{
+    if (macroMode && MainOnTop()) {
+        swiWaitForVBlank();
+        lcdMainOnBottom();
+    }
+}
+
+void ShowControls()
+{
+    if (macroMode && !MainOnTop()) {
+        swiWaitForVBlank();
+        lcdMainOnTop();
+    }
+}
+
+void NativeSwapScreens()
+{
+    if (!macroMode) lcdSwap();
+}
+
+bool HandleGameplayInput(std::uint16_t &keys)
+{
+    const auto raw = keys;
+    const auto pressed = raw & ~previousKeys;
+    previousKeys = raw;
+    blockedKeys &= raw;
+    if (macroMode && !MainOnTop()) blockedKeys |= raw & KEY_TOUCH;
+    if (!(blockedKeys & key::QuickMenu) && key::QuickMenuPressed(raw, pressed)) {
+        blockedKeys |= raw;
+        if (RunResumeMenu()) {
+            // Rendering restoration waits for VBlank after libmacro's release
+            // gate. Suppress any new input that arrived during that interval.
+            previousKeys = keysCurrent();
+            blockedKeys = previousKeys;
+            keys = 0;
+            return true;
+        }
+    }
+    // Some native controllers consume the shoulder keys before StellaDS
+    // reaches its LCD Swap handler. In Macro this chord also provides access
+    // to the touch panel, so handle its physical edge before that mapping.
+    if (macroMode && !(blockedKeys & SwapChord) &&
+        (raw & SwapChord) == SwapChord && (pressed & SwapChord)) {
+        blockedKeys |= raw & KEY_TOUCH;
+        swiWaitForVBlank();
+        lcdSwap();
+    }
+    keys &= ~blockedKeys;
+    return false;
+}
+
+}
