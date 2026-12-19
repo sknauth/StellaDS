@@ -107,7 +107,7 @@ public:
         for (int i = 0; i < PanelWords; ++i) savedTiles[i] = tiles[i];
 
         swiWaitForVBlank();
-        REG_DISPCNT = (control & ~(DISPLAY_SPR_ATTR_MASK | DISPLAY_SPR_ACTIVE)) |
+        REG_DISPCNT = (control & ~(DISPLAY_SPRITE_ATTR_MASK | DISPLAY_SPR_ACTIVE)) |
                       DISPLAY_SPR_1D_LAYOUT;
         REG_MASTER_BRIGHT = 0;
         auto *oam = reinterpret_cast<volatile u16 *>(OAM);
