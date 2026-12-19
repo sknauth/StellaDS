@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Steffen Knauth
+// StellaDS M3d.1a adapter, introduced 2026-12-19. See LICENSE and Copyright.txt.
+
 #ifndef STELLADS_MACRO_FRONTEND_H
 #define STELLADS_MACRO_FRONTEND_H
 

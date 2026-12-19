@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Steffen Knauth
+// StellaDS M3d.1a adapter, introduced 2026-12-19. See LICENSE and Copyright.txt.
+
 #include "MacroFrontend.h"
 
 #include <nds.h>

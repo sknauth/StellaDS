@@ -10,6 +10,7 @@
 //
 // The StellaDS emulator is offered as-is, without any warranty.
 // =====================================================================================================
+// Modified by Steffen Knauth on 2026-12-19 for the M3d.1a frontend.
 #include <nds.h>
 #include <nds/fifomessages.h>
 

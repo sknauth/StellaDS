@@ -1,3 +1,4 @@
+# Modified by Steffen Knauth on 2026-12-19 to build the M3d.1a frontend.
 #export DEVKITPRO=/opt/devkitpro
 #export DEVKITARM=/opt/devkitpro/devkitARM
 
