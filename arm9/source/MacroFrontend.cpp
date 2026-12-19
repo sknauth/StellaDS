@@ -22,7 +22,10 @@ constexpr int TileSide = 8;
 constexpr int TilesPerSprite = (SpriteSide / TileSide) * (SpriteSide / TileSide);
 constexpr int Columns = libmacro::PanelWidth / SpriteSide;
 constexpr int Rows = libmacro::PanelHeight / SpriteSide;
+constexpr int SpriteCount = Columns * Rows;
+constexpr int TilesPerPage = SpriteCount * TilesPerSprite;
 constexpr int PanelWords = libmacro::PanelWidth * libmacro::PanelHeight / 4;
+constexpr int SavedTileWords = 2 * PanelWords;
 constexpr int OamWords = 128 * 4;
 constexpr int ScanlineDma = 3;
 constexpr std::uint16_t SwapChord = KEY_L | KEY_R | KEY_A;
@@ -31,9 +34,11 @@ constexpr u16 PanelColors[] = {0, RGB15(3, 5, 9), RGB15(31, 31, 31),
                               RGB15(5, 12, 21), RGB15(17, 18, 19), RGB15(9, 18, 24)};
 constexpr unsigned PaletteEntries = sizeof(PanelColors) / sizeof(*PanelColors);
 static_assert(libmacro::PanelWidth % SpriteSide == 0 && libmacro::PanelHeight % SpriteSide == 0);
+static_assert(2 * TilesPerPage <= 1024 && SavedTileWords * sizeof(u16) <= 64 * 1024);
 
 // The menu is synchronous and nonrecursive. Keep the lease backup in main RAM.
-u16 savedTiles[PanelWords];
+u16 savedTiles[SavedTileWords];
+int nextPage = 0;
 bool macroMode = false;
 std::uint16_t previousKeys = 0;
 std::uint16_t blockedKeys = 0;
@@ -77,11 +82,9 @@ std::uint32_t Held()
 
 void Present(const std::uint8_t *pixels)
 {
-    swiWaitForVBlank();
-    REG_DISPCNT &= ~DISPLAY_SPR_ACTIVE;
-    auto *dest = static_cast<volatile u16 *>(SPRITE_GFX);
-    // Pack the row-major panel into 4bpp sprite tiles, in 1D tile order.
-    for (int sprite = 0; sprite < Columns * Rows; ++sprite) {
+    auto *dest = static_cast<volatile u16 *>(SPRITE_GFX) + nextPage * PanelWords;
+    // Pack the panel into the inactive page in 1D tile order.
+    for (int sprite = 0; sprite < SpriteCount; ++sprite) {
         const int spriteX = (sprite % Columns) * SpriteSide;
         const int spriteY = (sprite / Columns) * SpriteSide;
         for (int tile = 0; tile < TilesPerSprite; ++tile) {
@@ -95,8 +98,15 @@ void Present(const std::uint8_t *pixels)
         }
     }
     swiWaitForVBlank();
-    if (macroMode && MainOnTop()) lcdMainOnBottom();
-    REG_DISPCNT |= DISPLAY_SPR_ACTIVE;
+    auto *oam = reinterpret_cast<volatile u16 *>(OAM);
+    for (int sprite = 0; sprite < SpriteCount; ++sprite) {
+        oam[sprite * 4 + 2] = ATTR2_PRIORITY(0) | (nextPage * TilesPerPage + sprite * TilesPerSprite);
+    }
+    if (!(REG_DISPCNT & DISPLAY_SPR_ACTIVE)) {
+        if (macroMode && MainOnTop()) lcdMainOnBottom();
+        REG_DISPCNT |= DISPLAY_SPR_ACTIVE;
+    }
+    nextPage ^= 1;
 }
 
 class MainOverlay {
@@ -107,7 +117,8 @@ public:
         // Bank E is LCDC at this boundary. Only the screenshot path borrows
         // it, synchronously from the same foreground loop as this menu.
         auto *tiles = static_cast<volatile u16 *>(VRAM_E);
-        for (int i = 0; i < PanelWords; ++i) savedTiles[i] = tiles[i];
+        for (int i = 0; i < SavedTileWords; ++i) savedTiles[i] = tiles[i];
+        nextPage = 0;
 
         swiWaitForVBlank();
         REG_DISPCNT = (control & ~(DISPLAY_SPRITE_ATTR_MASK | DISPLAY_SPR_ACTIVE)) |
@@ -120,12 +131,11 @@ public:
             savedPalette[i] = SPRITE_PALETTE[i];
             SPRITE_PALETTE[i] = PanelColors[i];
         }
-        for (int sprite = 0; sprite < Columns * Rows; ++sprite) {
+        for (int sprite = 0; sprite < SpriteCount; ++sprite) {
             const int x = (256 - libmacro::PanelWidth) / 2 + (sprite % Columns) * SpriteSide;
             const int y = (192 - libmacro::PanelHeight) / 2 + (sprite / Columns) * SpriteSide;
             oam[sprite * 4] = ATTR0_SQUARE | ATTR0_COLOR_16 | y;
             oam[sprite * 4 + 1] = ATTR1_SIZE_64 | x;
-            oam[sprite * 4 + 2] = ATTR2_PRIORITY(0) | (sprite * TilesPerSprite);
         }
         vramSetBankE(VRAM_E_MAIN_SPRITE);
     }
@@ -137,7 +147,7 @@ public:
         if (macroMode && mainWasOnTop) lcdMainOnTop();
         vramSetBankE(VRAM_E_LCD);
         auto *tiles = static_cast<volatile u16 *>(VRAM_E);
-        for (int i = 0; i < PanelWords; ++i) tiles[i] = savedTiles[i];
+        for (int i = 0; i < SavedTileWords; ++i) tiles[i] = savedTiles[i];
 
         swiWaitForVBlank();
         auto *oam = reinterpret_cast<volatile u16 *>(OAM);
@@ -221,8 +231,9 @@ bool HandleGameplayInput(std::uint16_t &keys)
     // to the touch panel, so handle its physical edge before that mapping.
     if (macroMode && !(blockedKeys & SwapChord) &&
         (raw & SwapChord) == SwapChord && (pressed & SwapChord)) {
-        blockedKeys |= raw & KEY_TOUCH;
         swiWaitForVBlank();
+        // Include touch that became active while waiting for the route change.
+        blockedKeys |= (raw | keysCurrent()) & KEY_TOUCH;
         lcdSwap();
     }
     keys &= ~blockedKeys;
