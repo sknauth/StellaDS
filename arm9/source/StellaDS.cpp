@@ -1411,8 +1411,11 @@ ITCM_CODE void dsMainLoop(void)
             keys_pressed = keysCurrent();
             if (macro_frontend::HandleGameplayInput(keys_pressed))
             {
-                // Exclude the modal wait from both PAL and NTSC guest pacing.
+                // Rebase like the native frame-period rollover. Stopping
+                // timer 0 makes the zero count take effect on restart.
+                TIMER0_CR = 0;
                 TIMER0_DATA = 0;
+                TIMER0_CR = TIMER_ENABLE | TIMER_DIV_1024;
                 ds_vblank_count = 0;
                 atari_frames = 0;
                 temp_full_speed = 0;
