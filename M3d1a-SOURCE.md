@@ -4,7 +4,7 @@
 
 ## Corresponding source and build
 
-- [StellaDS source at `2c9cf6c2c7d9da4279385c766202f064c546be63`](https://github.com/sknauth/StellaDS/tree/2c9cf6c2c7d9da4279385c766202f064c546be63), the parent of this test-build commit. It includes the changed frontend, original assets, ARM7 source and Makefiles. The upstream base is `f8883d341727971e49e7ac4be88f5817d5b8236a`.
+- [StellaDS source at `2c9cf6c2c7d9da4279385c766202f064c546be63`](https://github.com/sknauth/StellaDS/tree/2c9cf6c2c7d9da4279385c766202f064c546be63), the implementation revision at the base of this test-build branch. It includes the changed frontend, original assets, ARM7 source and Makefiles. The upstream base is `f8883d341727971e49e7ac4be88f5817d5b8236a`.
 - [libmacro source at `205e7b26c5da2690ea3abe55a9caf02422f7d8e9`](https://github.com/sknauth/ndsi-macro/tree/205e7b26c5da2690ea3abe55a9caf02422f7d8e9/libmacro). This revision adds the MIT notice to the source used by the accepted GimliDS M3c pairing (`902c5ba4e3960b8e1eb369303311e69fb880a616`).
 
 From sibling clones named `StellaDS` and `ndsi-macro`, run the following in their parent directory. Use the clean output in `build_root`.
@@ -28,7 +28,9 @@ The epoch preserves the build date in the byte-identical local candidate. The im
 
 The combined StellaDS executable is distributed under the applicable GPL version 2 terms. StellaDS and Stella retain their existing copyright and attribution, including credits to wavemotion-dave, Alekmaul, The Chuckster, and the Stella Team and the separate Aaron Giles notice. [GPL version 2](LICENSE) · [Copyright and third-party notice](Copyright.txt) · [Upstream credits](README.md)
 
-libmacro is copyright 2026 Steffen Knauth and is available separately under [MIT](M3d1a-notices/libmacro-MIT.txt). Preserve that notice when redistributing the library, including in the combined program.
+**This binary uses Ron Fries's TIA Chip Sound Simulator**, copyright 1996–1997 Ron Fries, under the [GNU Library General Public License version 2](M3d1a-notices/LGPL-2.0.txt). The complete corresponding implementation and its original notices are in [TIASound.cpp](arm9/source/emucore/TIASound.cpp) and [TIASound.hxx](arm9/source/emucore/TIASound.hxx). The source checkouts and build command above supply the application source and relink procedure. To relink with your modifications to TIA Sound, edit those files under `build_root/source` before invoking the same Docker build. You may modify the work for your own use and reverse engineer it to debug those modifications under section 6.
+
+libmacro is copyright 2026 Steffen Knauth and is available separately under [MIT](M3d1a-notices/libmacro-MIT.txt). The bundled tiny `printf` preserves [Marco Paland's MIT notice](M3d1a-notices/printf-MIT.txt) and corresponding [source](arm9/source/printf.c). Preserve both notices when redistributing the combined program.
 
 | Component | Exact upstream source | Applicable notice |
 | --- | --- | --- |
