@@ -1,3 +1,4 @@
+// Modified by Steffen Knauth on 2026-12-20 for the unified Quit frontend.
 #ifndef __DS_TOOLS_H
 #define __DS_TOOLS_H
 
@@ -59,7 +60,6 @@ extern void dsShowScreenMain(bool bFull);
 extern void dsFreeEmu(void);
 extern bool dsLoadGame(char *filename);
 
-extern bool dsWaitOnQuit(void);
 extern unsigned int dsWaitForRom(void);
 extern unsigned int dsWaitOnMenu(unsigned int actState);
 

@@ -7,6 +7,7 @@
 #include <nds/fifomessages.h>
 #include <libmacro/hotkeys.h>
 #include <libmacro/menu.h>
+#include <libmacro/quit.h>
 #include <libmacro/settings.h>
 
 namespace macro_frontend {
@@ -28,6 +29,8 @@ constexpr int PanelWords = libmacro::PanelWidth * libmacro::PanelHeight / 4;
 constexpr int SavedTileWords = 2 * PanelWords;
 constexpr int OamWords = 128 * 4;
 constexpr int ScanlineDma = 3;
+// One VCOUNT tick per DS display frame (about 59.8 Hz), in every guest mode.
+constexpr unsigned QuitHoldIntervals = 120;
 constexpr std::uint16_t SwapChord = KEY_L | KEY_R | KEY_A;
 constexpr u8 LcdcBankE = VRAM_ENABLE | VRAM_E_LCD;
 constexpr u16 PanelColors[] = {0, RGB15(3, 5, 9), RGB15(31, 31, 31),
@@ -40,6 +43,10 @@ static_assert(2 * TilesPerPage <= 1024 && SavedTileWords * sizeof(u16) <= 64 * 1
 u16 savedTiles[SavedTileWords];
 int nextPage = 0;
 bool macroMode = false;
+bool confirmQuit = false;
+bool overlayActive = false;
+volatile bool shortcutSuspended = false;
+libmacro::Quit quit(key::Quit, key::Lid, QuitHoldIntervals);
 std::uint16_t previousKeys = 0;
 std::uint16_t blockedKeys = 0;
 
@@ -65,7 +72,7 @@ public:
 
     ~AudioPause()
     {
-        if (running) {
+        if (running && !quit.Accepted()) {
             SetTiaVolume(127);
             irqEnable(IRQ_TIMER2);
         }
@@ -109,6 +116,8 @@ void Present(const std::uint8_t *pixels)
     nextPage ^= 1;
 }
 
+const libmacro::MenuUi menuUi{Held, swiWaitForVBlank, Present};
+
 class MainOverlay {
 public:
     MainOverlay() : control(REG_DISPCNT), brightness(REG_MASTER_BRIGHT),
@@ -138,6 +147,7 @@ public:
             oam[sprite * 4 + 1] = ATTR1_SIZE_64 | x;
         }
         vramSetBankE(VRAM_E_MAIN_SPRITE);
+        overlayActive = true;
     }
 
     ~MainOverlay()
@@ -155,6 +165,7 @@ public:
         for (unsigned i = 0; i < PaletteEntries; ++i) SPRITE_PALETTE[i] = savedPalette[i];
         REG_MASTER_BRIGHT = brightness;
         REG_DISPCNT = control;
+        overlayActive = false;
     }
 
 private:
@@ -165,17 +176,56 @@ private:
     u16 savedPalette[PaletteEntries];
 };
 
-bool RunResumeMenu()
+bool CanLeaseOverlay()
 {
     // TIA can leave an asynchronous scanline copy in flight after update().
     while (dmaBusy(ScanlineDma) || (REG_DISPCAPCNT & DCAP_ENABLE)) swiWaitForVBlank();
-    if (VRAM_E_CR != LcdcBankE) return false;
+    return VRAM_E_CR == LcdcBankE;
+}
+
+bool QuitDialog(const char *title, const char *detail, bool confirmation)
+{
+    if (overlayActive) return libmacro::RunDialog(menuUi, title, detail, confirmation);
+    if (!CanLeaseOverlay()) return false;
+    const MainOverlay overlay;
+    return libmacro::RunDialog(menuUi, title, detail, confirmation);
+}
+
+void RequestPausedQuit()
+{
+    // The foreground is stopped and the caller owns the audio pause.
+    quit.Request(confirmQuit, {
+        nullptr,
+        [](void *) { return true; },
+        [](void *, bool) {},
+        [] { return QuitDialog("QUIT STELLADS?", "", true); },
+        // Native periodic writes and cleanup retain ownership of persistence.
+        [](void *) -> const char * { return SaveKeyBusy() ? "RESUME AND TRY AGAIN" : nullptr; },
+        [](const char *detail) { QuitDialog("SAVEKEY BUSY", detail, false); },
+    });
+}
+
+void BlockHeldInput()
+{
+    previousKeys = keysCurrent();
+    blockedKeys |= previousKeys;
+}
+
+bool RunQuickMenu()
+{
+    const SuspendQuitShortcut suspended;
+    if (!CanLeaseOverlay()) return false;
 
     const AudioPause pause;
     const MainOverlay overlay;
-    const libmacro::MenuUi ui{Held, swiWaitForVBlank, Present};
-    constexpr unsigned resume = libmacro::ActionBit(libmacro::Action::Resume);
-    libmacro::RunQuickMenu(ui, {resume, resume}, libmacro::Action::Resume);
+    using libmacro::Action;
+    constexpr unsigned actions = libmacro::ActionBit(Action::Resume) | libmacro::ActionBit(Action::Quit);
+    auto selected = Action::Resume;
+    do {
+        selected = libmacro::RunQuickMenu(menuUi, {actions, actions}, selected);
+        if (selected == Action::Resume) break;
+        RequestPausedQuit();
+    } while (!quit.Accepted());
     return true;
 }
 
@@ -183,7 +233,9 @@ bool RunResumeMenu()
 
 void LoadPreferences()
 {
-    macroMode = libmacro::LoadPreferences().macroMode;
+    const auto preferences = libmacro::LoadPreferences();
+    macroMode = preferences.macroMode;
+    confirmQuit = preferences.confirmQuit;
     if (macroMode) powerOff(PM_BACKLIGHT_TOP);
 }
 
@@ -208,20 +260,68 @@ void NativeSwapScreens()
     if (!macroMode) lcdSwap();
 }
 
+SuspendQuitShortcut::SuspendQuitShortcut() : alreadySuspended(shortcutSuspended)
+{
+    shortcutSuspended = true;
+}
+
+SuspendQuitShortcut::~SuspendQuitShortcut()
+{
+    if (!alreadySuspended) {
+        quit.ResetShortcut(keysCurrent());
+        shortcutSuspended = false;
+    }
+}
+
+void SampleQuitShortcut()
+{
+    if (!shortcutSuspended) quit.Sample(keysCurrent());
+}
+
+bool RequestQuit()
+{
+    const SuspendQuitShortcut suspended;
+    const AudioPause pause;
+    RequestPausedQuit();
+    BlockHeldInput();
+    return quit.Accepted();
+}
+
+bool QuitAccepted()
+{
+    return quit.Accepted();
+}
+
+std::uint16_t ReadStartupInput()
+{
+    const auto raw = keysCurrent();
+    blockedKeys &= raw;
+    if (quit.Pending()) {
+        RequestQuit();
+        return 0;
+    }
+    return quit.Filter(raw) & ~blockedKeys;
+}
+
 bool HandleGameplayInput(std::uint16_t &keys)
 {
     const auto raw = keys;
     const auto pressed = raw & ~previousKeys;
     previousKeys = raw;
     blockedKeys &= raw;
+    keys = quit.Filter(raw);
+    if (quit.Pending()) {
+        RequestQuit();
+        keys = 0;
+        return true;
+    }
     if (macroMode && !MainOnTop()) blockedKeys |= raw & KEY_TOUCH;
     if (!(blockedKeys & key::QuickMenu) && key::QuickMenuPressed(raw, pressed)) {
         blockedKeys |= raw;
-        if (RunResumeMenu()) {
+        if (RunQuickMenu()) {
             // Rendering restoration waits for VBlank after libmacro's release
             // gate. Suppress any new input that arrived during that interval.
-            previousKeys = keysCurrent();
-            blockedKeys = previousKeys;
+            BlockHeldInput();
             keys = 0;
             return true;
         }
@@ -230,7 +330,7 @@ bool HandleGameplayInput(std::uint16_t &keys)
     // reaches its LCD Swap handler. In Macro this chord also provides access
     // to the touch panel, so handle its physical edge before that mapping.
     if (macroMode && !(blockedKeys & SwapChord) &&
-        (raw & SwapChord) == SwapChord && (pressed & SwapChord)) {
+        (keys & SwapChord) == SwapChord && (pressed & SwapChord)) {
         swiWaitForVBlank();
         // Include touch that became active while waiting for the route change.
         blockedKeys |= (raw | keysCurrent()) & KEY_TOUCH;

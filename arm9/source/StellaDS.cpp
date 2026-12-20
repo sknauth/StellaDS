@@ -10,7 +10,7 @@
 //
 // The StellaDS emulator is offered as-is, without any warranty.
 // =====================================================================================================
-// Modified by Steffen Knauth on 2026-12-19 for the M3d.1a frontend.
+// Modified by Steffen Knauth on 2026-12-19 and 2026-12-20 for the M3d.1 frontend.
 #include <nds.h>
 #include <nds/fifomessages.h>
 
@@ -191,6 +191,7 @@ volatile uInt16 ds_vblank_count __attribute__((section(".dtcm"))) = 0;
 ITCM_CODE void irqVCount(void)
 {
     ds_vblank_count++; // This is our key to DS 'True Sync' at 60Hz.
+    macro_frontend::SampleQuitShortcut();
 }
 
 
@@ -615,51 +616,9 @@ unsigned int dsReadPad(void)
     return ret_keys_pressed;
 }
 
-bool dsWaitOnQuit(void)
+bool macro_frontend::SaveKeyBusy()
 {
-  u8 bRet=false, bDone=false;
-  unsigned short keys_pressed;
-  unsigned short posdeb=0;
-
-  decompress(bgFileSelTiles, bgGetGfxPtr(bg0b), LZ77Vram);
-  decompress(bgFileSelMap, (void*) bgGetMapPtr(bg0b), LZ77Vram);
-  dmaCopy((void *) bgFileSelPal,(u16*) BG_PALETTE_SUB,256*2);
-  unsigned short dmaVal = *(bgGetMapPtr(bg1b) +31*32);
-  dmaFillWords(dmaVal | (dmaVal<<16),(void*) bgGetMapPtr(bg1b),32*24*2);
-
-  strcpy(szName,"Quit StellaDS?");
-  dsPrintValue(16-strlen(szName)/2,3,0,szName);
-  sprintf(szName,"%s","A TO CONFIRM, B TO GO BACK");
-  dsPrintValue(16-strlen(szName)/2,23,0,szName);
-
-  while(!bDone)
-  {
-    strcpy(szName,"          YES          ");
-    dsPrintValue(5,10+0,(posdeb == 0 ? 1 :  0),szName);
-    strcpy(szName,"          NO           ");
-    dsPrintValue(5,14+1,(posdeb == 2 ? 1 :  0),szName);
-    swiWaitForVBlank();
-
-    // Check pad
-    keys_pressed=dsReadPad();
-    if (keys_pressed & KEY_UP) {
-      if (posdeb) posdeb-=2;
-    }
-    if (keys_pressed & KEY_DOWN) {
-      if (posdeb<1) posdeb+=2;
-    }
-    if (keys_pressed & KEY_A) {
-      bRet = (posdeb ? false : true);
-      bDone = true;
-    }
-    if (keys_pressed & KEY_B) {
-      bDone = true;
-    }
-  }
-
-  dsShowScreenMain(false);
-
-  return bRet;
+    return gSaveKeyEEprom && gSaveKeyEEprom->IsBusy();
 }
 
 #define CRC32_POLY 0x04C11DB7
@@ -1089,18 +1048,18 @@ unsigned int dsWaitOnMenu(unsigned int actState)
   while (!bDone)
   {
     // wait for stylus
-    keys_pressed = keysCurrent();
+    keys_pressed = macro_frontend::ReadStartupInput();
+    if (macro_frontend::QuitAccepted()) return STELLADS_QUITSTDS;
     if (keys_pressed & KEY_TOUCH) {
       touchPosition touch;
       touchRead(&touch);
       iTx = touch.px;
       iTy = touch.py;
       if ((iTx>10) && (iTx<40) && (iTy>26) && (iTy<65)) { // 24,36  -> 38,64   quit
-        dsDisplayButton(1);
-        bDone=dsWaitOnQuit();
-        if (bDone) uState=STELLADS_QUITSTDS;
+        if (macro_frontend::RequestQuit()) return STELLADS_QUITSTDS;
       }
       if ((iTx>47) && (iTx<209) && (iTy>99) && (iTy<133)) {     // 48,100 -> 208,132 cartridge slot
+        const macro_frontend::SuspendQuitShortcut suspended;
         bDone=true;
         // Find files in current directory and show it
         vcsFindFiles();
@@ -1333,6 +1292,20 @@ ITCM_CODE void dsMainLoop(void)
     uInt8 button_right = false;
     uInt8 temp_full_speed = 0;
 
+    const auto finishFrontendRequest = [&] {
+        if (macro_frontend::QuitAccepted()) {
+            emuState = STELLADS_QUITSTDS;
+            return;
+        }
+        // Rebase like the native frame-period rollover after a blocking UI.
+        TIMER0_CR = 0;
+        TIMER0_DATA = 0;
+        TIMER0_CR = TIMER_ENABLE | TIMER_DIV_1024;
+        ds_vblank_count = 0;
+        atari_frames = 0;
+        temp_full_speed = 0;
+    };
+
     last_keys_pressed = -1;
     full_speed = 0;
     fpsDisplay = 0;
@@ -1412,14 +1385,7 @@ ITCM_CODE void dsMainLoop(void)
             keys_pressed = keysCurrent();
             if (macro_frontend::HandleGameplayInput(keys_pressed))
             {
-                // Rebase like the native frame-period rollover. Stopping
-                // timer 0 makes the zero count take effect on restart.
-                TIMER0_CR = 0;
-                TIMER0_DATA = 0;
-                TIMER0_CR = TIMER_ENABLE | TIMER_DIV_1024;
-                ds_vblank_count = 0;
-                atari_frames = 0;
-                temp_full_speed = 0;
+                finishFrontendRequest();
                 break;
             }
 
@@ -1922,17 +1888,9 @@ ITCM_CODE void dsMainLoop(void)
 
                 if ((iTx>10) && (iTx<40) && (iTy>26) && (iTy<65))
                 { // quit
-                    irqDisable(IRQ_TIMER2); fifoSendValue32(FIFO_USER_01,(1<<16) | (0) | SOUND_SET_VOLUME);
-                    dsDisplayButton(1);
-                    if (dsWaitOnQuit()) emuState=STELLADS_QUITSTDS;
-                    else
-                    {
-                        WAITVBL;
-                    }
-                    if (myCartInfo.soundQuality)
-                    {
-                        irqEnable(IRQ_TIMER2); fifoSendValue32(FIFO_USER_01,(1<<16) | (127) | SOUND_SET_VOLUME);
-                    }
+                    macro_frontend::RequestQuit();
+                    finishFrontendRequest();
+                    break;
                 }
                 else if ((iTx>240) && (iTx<256) && (iTy>0) && (iTy<20))
                 { // Full Speed Toggle ... upper corner...
@@ -2020,6 +1978,7 @@ ITCM_CODE void dsMainLoop(void)
                 }
                 else if ((iTx>47) && (iTx<209) && (iTy>99) && (iTy<133))
                 {     // 48,100 -> 208,132 cartridge slot
+                    const macro_frontend::SuspendQuitShortcut suspended;
                     // Find files in current directory and show it
                     irqDisable(IRQ_TIMER2); fifoSendValue32(FIFO_USER_01,(1<<16) | (0) | SOUND_SET_VOLUME);
                     vcsFindFiles();
@@ -2047,6 +2006,7 @@ ITCM_CODE void dsMainLoop(void)
                 }
                 else if ((iTx>210) && (iTx<250) && (iTy>140) && (iTy<200))  // Configuration
                 {
+                    const macro_frontend::SuspendQuitShortcut suspended;
                     irqDisable(IRQ_TIMER2); fifoSendValue32(FIFO_USER_01,(1<<16) | (0) | SOUND_SET_VOLUME);
                     ShowConfig();
                     dsShowScreenMain(false);
@@ -2069,6 +2029,7 @@ ITCM_CODE void dsMainLoop(void)
                     }
                     if (bSaveRestoreAllowed)
                     {
+                        const macro_frontend::SuspendQuitShortcut suspended;
                         irqDisable(IRQ_TIMER2); fifoSendValue32(FIFO_USER_01,(1<<16) | (0) | SOUND_SET_VOLUME);
                         dsSaveStateHandler();
                         dsShowScreenMain(false);
@@ -2106,6 +2067,7 @@ ITCM_CODE void dsMainLoop(void)
                 }
                 else if ((iTx>140) && (iTx<160) && (iTy>150) && (iTy<200))
                 { // High Score!
+                    const macro_frontend::SuspendQuitShortcut suspended;
                     irqDisable(IRQ_TIMER2); fifoSendValue32(FIFO_USER_01,(1<<16) | (0) | SOUND_SET_VOLUME);
 
                     highscore_display();

@@ -12,9 +12,28 @@ void LoadPreferences();
 void ShowGame();
 void ShowControls();
 void NativeSwapScreens();
+void SampleQuitShortcut();
+std::uint16_t ReadStartupInput();
+bool RequestQuit();
+bool QuitAccepted();
 
-// Called before the native controller mapping. True means a menu session ran
-// and the foreground loop should rebase its frame pacing before continuing.
+// Provided by the native frontend. Query the existing SaveKey busy state.
+bool SaveKeyBusy();
+
+// Native blocking submenus own input until they return to a quit dispatch point.
+class SuspendQuitShortcut {
+public:
+    SuspendQuitShortcut();
+    ~SuspendQuitShortcut();
+    SuspendQuitShortcut(const SuspendQuitShortcut &) = delete;
+    SuspendQuitShortcut &operator=(const SuspendQuitShortcut &) = delete;
+
+private:
+    const bool alreadySuspended;
+};
+
+// Called before controller mapping. True means the foreground loop handled
+// a modal or quit request and should skip native input for this iteration.
 bool HandleGameplayInput(std::uint16_t &keys);
 
 }

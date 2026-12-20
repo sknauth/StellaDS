@@ -1,4 +1,4 @@
-# Modified by Steffen Knauth on 2026-12-19 to build the M3d.1a frontend.
+# Modified by Steffen Knauth on 2026-12-19 and 2026-12-20 to build the M3d.1 frontend.
 #export DEVKITPRO=/opt/devkitpro
 #export DEVKITARM=/opt/devkitpro/devkitARM
 
@@ -18,7 +18,7 @@ include $(DEVKITARM)/ds_rules
 # DATA is a list of directories containing binary files
 # all directories are relative to this makefile
 #---------------------------------------------------------------------------------
-# Build against the libmacro sources paired with GimliDS M3c (902c5ba).
+# Use the libmacro revision recorded with the StellaDS test candidate.
 LIBMACRO_DIR ?= $(TOPDIR)/../ndsi-macro/libmacro
 LIBMACRO     := $(abspath $(LIBMACRO_DIR))
 
@@ -68,7 +68,7 @@ export VPATH	:=	$(foreach dir,$(SOURCES),$(CURDIR)/$(dir)) \
 					$(foreach dir,$(DATA),$(CURDIR)/$(dir))
  
 CFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
-CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp))) settings.cpp menu.cpp
+CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp))) settings.cpp menu.cpp quit_policy.cpp
 SFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
 BINFILES	:=	$(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.*)))
 PNGFILES	:=	$(foreach dir,$(GRAPHICS),$(notdir $(wildcard $(dir)/*.png)))
