@@ -5,7 +5,6 @@
 
 #include <cctype>
 #include <climits>
-#include <cstdio>
 #include <cstring>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -17,6 +16,7 @@ char statePath[PATH_MAX];
 void SetSaveStateRom(const char *rom)
 {
     statePath[0] = '\0';
+    if (std::strlen(rom) >= sizeof(statePath)) return;
     const char *separator = std::strrchr(rom, '/');
     const char *name = separator ? separator + 1 : rom;
     const auto nameLength = std::strlen(name);
@@ -27,8 +27,8 @@ void SetSaveStateRom(const char *rom)
     if (volume && (volume == rom || volume[1] != '/' || std::strchr(rom, '/') < volume ||
                    std::strchr(volume + 1, ':'))) return;
 
-    int prefixLength = 0;
-    const char *join = "";
+    std::size_t prefixLength = 0;
+    bool addSeparator = false;
     if (!volume) {
         if (!getcwd(cwd, sizeof(cwd))) return;
         if (*rom == '/') {
@@ -37,20 +37,28 @@ void SetSaveStateRom(const char *rom)
             if (currentVolume) prefixLength = currentVolume - cwd + 1;
         } else {
             prefixLength = std::strlen(cwd);
-            if (prefixLength && cwd[prefixLength - 1] != '/') join = "/";
+            addSeparator = prefixLength && cwd[prefixLength - 1] != '/';
         }
     }
 
-    const int length = std::snprintf(statePath, sizeof(statePath), "%.*s%s%.*ssav/%s",
-                                     prefixLength, prefixLength ? cwd : "", join,
-                                     static_cast<int>(name - rom), rom, name);
-    if (length < 0 || static_cast<unsigned>(length) >= sizeof(statePath)) {
-        statePath[0] = '\0';
-        return;
+    constexpr char SaveDirectory[] = "sav/";
+    constexpr std::size_t SaveDirectoryLength = sizeof(SaveDirectory) - 1;
+    const auto directoryLength = static_cast<std::size_t>(name - rom);
+    const auto length = prefixLength + addSeparator + directoryLength + SaveDirectoryLength + nameLength;
+    if (length >= sizeof(statePath)) return;
+
+    auto *out = statePath;
+    if (prefixLength) std::memcpy(out, cwd, prefixLength);
+    out += prefixLength;
+    if (addSeparator) *out++ = '/';
+    std::memcpy(out, rom, directoryLength);
+    out += directoryLength;
+    std::memcpy(out, SaveDirectory, SaveDirectoryLength);
+    out += SaveDirectoryLength;
+    for (std::size_t i = 0; i < nameLength - 3; ++i) {
+        *out++ = std::tolower(static_cast<unsigned char>(name[i]));
     }
-    auto *basename = statePath + length - nameLength;
-    for (auto *c = basename; *c; ++c) *c = std::tolower(static_cast<unsigned char>(*c));
-    std::memcpy(statePath + length - 3, "sav", 3);
+    std::memcpy(out, "sav", sizeof("sav"));
 }
 
 const char *SaveStatePath()
