@@ -11,6 +11,16 @@
 
 namespace {
 char statePath[PATH_MAX];
+
+enum class DirectoryStatus { Unavailable, Directory, Other };
+
+// Keep stat's result buffer off the stack while libfat creates a directory.
+[[gnu::noinline]] DirectoryStatus GetSaveDirectoryStatus()
+{
+    struct stat info;
+    if (stat(statePath, &info) != 0) return DirectoryStatus::Unavailable;
+    return S_ISDIR(info.st_mode) ? DirectoryStatus::Directory : DirectoryStatus::Other;
+}
 }
 
 void SetSaveStateRom(const char *rom)
@@ -79,8 +89,9 @@ bool EnsureSaveStateDirectory()
     if (!SaveStatePath()) return false;
     auto *separator = std::strrchr(statePath, '/');
     *separator = '\0';
-    struct stat info;
-    const bool ready = stat(statePath, &info) == 0 ? S_ISDIR(info.st_mode) : mkdir(statePath, 0777) == 0;
+    const auto status = GetSaveDirectoryStatus();
+    const bool ready = status == DirectoryStatus::Directory ||
+        (status == DirectoryStatus::Unavailable && mkdir(statePath, 0777) == 0);
     *separator = '/';
     return ready;
 }
