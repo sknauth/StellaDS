@@ -511,11 +511,13 @@ void dsFreeEmu(void)
 bool dsLoadGame(char *filename)
 {
   unsigned int buffer_size=0;
-  for (u16 i=0; i<(u16)strlen(filename)+1; i++)
+  size_t nameLength = 0;
+  while (nameLength < MAX_FILE_NAME_LEN && filename[nameLength])
   {
-      my_filename[i] = tolower(filename[i]);
+      my_filename[nameLength] = tolower(static_cast<unsigned char>(filename[nameLength]));
+      ++nameLength;
   }
-  my_filename[MAX_FILE_NAME_LEN] = 0;
+  my_filename[nameLength] = 0;
 
   // Load the file
   FILE *romfile = fopen(filename, "rb");
@@ -592,6 +594,7 @@ bool dsLoadGame(char *filename)
         atari_frames=0;
         gAtariFrames = 0;
         gTotalAtariFrames = 0;
+        SetSaveStateRom(filename);
 
         return true;
     }
@@ -1281,6 +1284,27 @@ static u16 info_dampen=0;
 static u16 driving_dampen = 0;
 static uInt8 bSelectOrResetWasPressed = 0;
 
+void macro_frontend::PressConsoleReset()
+{
+    dsDisplayButton(7);
+    bSelectOrResetWasPressed = 1;
+    soundPlaySample(clickNoQuit_wav, SoundFormat_16Bit, clickNoQuit_wav_size, 22050, 127, 64, false, 0);
+    myStellaEvent.set(Event::ConsoleReset, 1);
+    dampen=10;
+    WAITVBL;
+}
+
+void macro_frontend::ShowNativeControlPanel()
+{
+    if (bShowPaddles || bShowKeyboard || bShowInfo) {
+        bShowPaddles = false;
+        bShowKeyboard = false;
+        bShowInfo = false;
+        dsShowScreenMain(false);
+    }
+}
+
+
 ITCM_CODE void dsMainLoop(void)
 {
     uInt16 keys_pressed;
@@ -1969,12 +1993,7 @@ ITCM_CODE void dsMainLoop(void)
                 }
                 else if ((iTx>215) && (iTx<253) && (iTy>26) && (iTy<70))
                 { // game reset
-                    dsDisplayButton(7);
-                    bSelectOrResetWasPressed = 1;
-                    soundPlaySample(clickNoQuit_wav, SoundFormat_16Bit, clickNoQuit_wav_size, 22050, 127, 64, false, 0);
-                    myStellaEvent.set(Event::ConsoleReset, 1);
-                    dampen=10;
-                    WAITVBL;
+                    macro_frontend::PressConsoleReset();
                 }
                 else if ((iTx>47) && (iTx<209) && (iTy>99) && (iTy<133))
                 {     // 48,100 -> 208,132 cartridge slot
@@ -2021,13 +2040,7 @@ ITCM_CODE void dsMainLoop(void)
                 }
                 else if ((iTx>5) && (iTx<45) && (iTy>150) && (iTy<200))
                 { // Save/Restore State
-                    u8 bSaveRestoreAllowed = true;
-                    if (gSaveKeyEEprom)
-                    {
-                        // If the SaveKey / EEPROM is busy in any way, we don't allow Save/Restore State
-                        if (gSaveKeyEEprom->IsBusy()) bSaveRestoreAllowed = false;
-                    }
-                    if (bSaveRestoreAllowed)
+                    if (!macro_frontend::SaveKeyBusy())
                     {
                         const macro_frontend::SuspendQuitShortcut suspended;
                         irqDisable(IRQ_TIMER2); fifoSendValue32(FIFO_USER_01,(1<<16) | (0) | SOUND_SET_VOLUME);

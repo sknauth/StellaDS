@@ -19,6 +19,8 @@ bool QuitAccepted();
 
 // Provided by the native frontend. Query the existing SaveKey busy state.
 bool SaveKeyBusy();
+void PressConsoleReset();
+void ShowNativeControlPanel();
 
 // Native blocking submenus own input until they return to a quit dispatch point.
 class SuspendQuitShortcut {

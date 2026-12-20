@@ -2,6 +2,7 @@
 // StellaDS M3d.1a adapter, introduced 2026-12-19. See LICENSE and Copyright.txt.
 
 #include "MacroFrontend.h"
+#include "savestate.h"
 
 #include <nds.h>
 #include <nds/fifomessages.h>
@@ -217,15 +218,45 @@ bool RunQuickMenu()
     if (!CanLeaseOverlay()) return false;
 
     const AudioPause pause;
-    const MainOverlay overlay;
     using libmacro::Action;
-    constexpr unsigned actions = libmacro::ActionBit(Action::Resume) | libmacro::ActionBit(Action::Quit);
+    using libmacro::ActionBit;
+    constexpr unsigned always = ActionBit(Action::Resume) | ActionBit(Action::Reset) |
+                                ActionBit(Action::EmulatorMenu) | ActionBit(Action::Quit);
+    constexpr unsigned supported = always | ActionBit(Action::SaveState) | ActionBit(Action::LoadState);
     auto selected = Action::Resume;
-    do {
-        selected = libmacro::RunQuickMenu(menuUi, {actions, actions}, selected);
-        if (selected == Action::Resume) break;
-        RequestPausedQuit();
-    } while (!quit.Accepted());
+    {
+        const MainOverlay overlay;
+        for (;;) {
+            unsigned available = always;
+            if (!SaveKeyBusy()) {
+                if (SaveStateAvailable(false)) available |= ActionBit(Action::SaveState);
+                if (SaveStateAvailable(true)) available |= ActionBit(Action::LoadState);
+            }
+            selected = libmacro::RunQuickMenu(menuUi, {supported, available}, selected);
+            if (selected == Action::Quit) {
+                RequestPausedQuit();
+                if (!quit.Accepted()) continue;
+            }
+            if (selected == Action::Reset &&
+                !libmacro::RunDialog(menuUi, "RESET ATARI?", "", true, "A: RESET    B: CANCEL")) continue;
+            break;
+        }
+    }
+
+    // Let native actions use the restored display and the existing audio pause.
+    switch (selected) {
+    case Action::SaveState: SaveState(); break;
+    case Action::LoadState: LoadState(); break;
+    case Action::Reset: PressConsoleReset(); break;
+    case Action::EmulatorMenu:
+        ShowNativeControlPanel();
+        if (!MainOnTop()) {
+            swiWaitForVBlank();
+            lcdMainOnTop();
+        }
+        break;
+    default: break;
+    }
     return true;
 }
 

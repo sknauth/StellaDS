@@ -1,3 +1,4 @@
+// Modified by Steffen Knauth on 2026-12-20 for M3d.1c native actions.
 // =====================================================================================================
 // Stella DS/DSi Pheonix Edition - Improved Version by Dave Bernazzani (wavemotion)
 //
@@ -50,9 +51,7 @@
 
 char tmp_buf[SOUND_SIZE];
 
-extern char my_filename[];
 extern char szName[];
-extern char szName2[];
 extern int bg0, bg0b,bg1b;
 extern unsigned int dsReadPad(void);
 uInt16 savedTimerData = 0;
@@ -77,24 +76,13 @@ char spare_bytes[116];
 
 uInt16 myExecutionStatus = 0x0000; // Not used but kept for save-state compatibility
 
-void MakeSaveName(void)
-{
-    DIR* dir = opendir("sav");    // See if directory exists
-    if (dir) closedir(dir);       // Directory exists. All good.
-    else mkdir("sav", 0777);      // Doesn't exist - make it...
-
-    strcpy(szName2, (char *)"sav/");
-    strcat(szName2, my_filename);
-    szName2[strlen(szName2)-3] = 's';
-    szName2[strlen(szName2)-2] = 'a';
-    szName2[strlen(szName2)-1] = 'v';
-}
-
 uInt16 save_version = 0;
 void SaveState(void)
 {
+    if (!EnsureSaveStateDirectory()) return;
+    FILE *fp = fopen(SaveStatePath(), "wb");
+    if (!fp) return;
     dsPrintValue(13,0,0, (char*)"SAVING");
-    MakeSaveName();
 
     // Default everything to RAW and no offset...
     memset(myPageOffsets, 0x00, sizeof(myPageOffsets));
@@ -163,7 +151,6 @@ void SaveState(void)
         }
     }
 
-    FILE * fp = fopen(szName2, "wb");
     savedTimerData = TIMER0_DATA;
     
     // Version
@@ -394,9 +381,9 @@ void SaveState(void)
 
 void LoadState(void)
 {
-    MakeSaveName();
-
-    FILE *fp = fopen(szName2, "rb");
+    const char *path = SaveStatePath();
+    if (!path) return;
+    FILE *fp = fopen(path, "rb");
     
     if (fp)
     {
