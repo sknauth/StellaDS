@@ -316,7 +316,7 @@ bool HandleGameplayInput(std::uint16_t &keys)
         return true;
     }
     if (macroMode && !MainOnTop()) blockedKeys |= raw & KEY_TOUCH;
-    if (!(blockedKeys & key::QuickMenu) && key::QuickMenuPressed(raw, pressed)) {
+    if (!(blockedKeys & key::QuickMenu) && key::QuickMenuPressed(keys, pressed)) {
         blockedKeys |= raw;
         if (RunQuickMenu()) {
             // Rendering restoration waits for VBlank after libmacro's release
