@@ -212,7 +212,25 @@ void BlockHeldInput()
     blockedKeys |= previousKeys;
 }
 
-bool RunQuickMenu()
+// Keep the OAM backup frame out of the FAT lookup and native action call paths.
+[[gnu::noinline]] libmacro::Action SelectQuickMenuAction(libmacro::MenuActions actions)
+{
+    using libmacro::Action;
+    const MainOverlay overlay;
+    auto selected = Action::Resume;
+    for (;;) {
+        selected = libmacro::RunQuickMenu(menuUi, actions, selected);
+        if (selected == Action::Quit) {
+            RequestPausedQuit();
+            if (!quit.Accepted()) continue;
+        }
+        if (selected == Action::Reset &&
+            !libmacro::RunDialog(menuUi, "RESET ATARI?", "", true, "A: RESET    B: CANCEL")) continue;
+        return selected;
+    }
+}
+
+[[gnu::noinline]] bool RunQuickMenu()
 {
     const SuspendQuitShortcut suspended;
     if (!CanLeaseOverlay()) return false;
@@ -223,28 +241,14 @@ bool RunQuickMenu()
     constexpr unsigned always = ActionBit(Action::Resume) | ActionBit(Action::Reset) |
                                 ActionBit(Action::EmulatorMenu) | ActionBit(Action::Quit);
     constexpr unsigned supported = always | ActionBit(Action::SaveState) | ActionBit(Action::LoadState);
-    auto selected = Action::Resume;
-    {
-        const MainOverlay overlay;
-        for (;;) {
-            unsigned available = always;
-            if (!SaveKeyBusy()) {
-                if (SaveStateAvailable(false)) available |= ActionBit(Action::SaveState);
-                if (SaveStateAvailable(true)) available |= ActionBit(Action::LoadState);
-            }
-            selected = libmacro::RunQuickMenu(menuUi, {supported, available}, selected);
-            if (selected == Action::Quit) {
-                RequestPausedQuit();
-                if (!quit.Accepted()) continue;
-            }
-            if (selected == Action::Reset &&
-                !libmacro::RunDialog(menuUi, "RESET ATARI?", "", true, "A: RESET    B: CANCEL")) continue;
-            break;
-        }
+    unsigned available = always;
+    if (!SaveKeyBusy()) {
+        if (SaveStateAvailable(false)) available |= ActionBit(Action::SaveState);
+        if (SaveStateAvailable(true)) available |= ActionBit(Action::LoadState);
     }
 
-    // Let native actions use the restored display and the existing audio pause.
-    switch (selected) {
+    // The selector returns after restoring the overlay. Keep audio paused for native actions.
+    switch (SelectQuickMenuAction({supported, available})) {
     case Action::SaveState: SaveState(); break;
     case Action::LoadState: LoadState(); break;
     case Action::Reset: PressConsoleReset(); break;
